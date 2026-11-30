@@ -149,3 +149,7 @@ latest). Update signatures use the EdDSA key in the login keychain, account
    Add `--notarize` to notarize, and `--notarize --upload` to also sign the
    update, copy it into beardfm.app, add it to the appcast and deploy the site.
 3. Commit the beardfm.app changes.
+
+## License
+
+MIT. See [LICENSE](LICENSE).
