@@ -32,6 +32,13 @@ nonisolated struct LevelingParameters: Sendable {
     var pauseDensity: Double = 0.2
     var pauseAnchorWeight: Double = 0.35
     var pauseLift: Double = 0
+    /// Music protection. Passages flagged as music-only are not speech: they are kept out of the
+    /// level tracking, and each gets one constant gain, so a music bed keeps its own dynamics and
+    /// fades instead of being ridden. This is the standard deviation, in seconds, of the Gaussian
+    /// that eases the speech gain into that constant at the edges of a passage (so the move spans
+    /// roughly ±2 σ). Longer is gentler on entrances and exits but starts to affect the speech next
+    /// to them. Only used when a music mask is supplied.
+    var musicBlendSigma: Double = 1.0
 }
 
 /// A per-frame gain curve (dB) plus the loudness bookkeeping used to produce it.
@@ -54,9 +61,13 @@ nonisolated struct GainCurve: Sendable {
 nonisolated enum GainCurveBuilder {
     static let fps = Double(Loudness.framesPerSecond)
 
+    /// `musicMask[i]` is true where frame i is music and nothing else (see `MusicDetector`); nil, or
+    /// a mask of the wrong length, leaves the leveler exactly as it was.
     static func build(from analysis: FrameAnalysis, parameters p: LevelingParameters,
-                      limiterCeilingDB: Double, limiterReleaseSeconds: Double = 0.2) -> GainCurve {
+                      limiterCeilingDB: Double, limiterReleaseSeconds: Double = 0.2,
+                      musicMask: [Bool]? = nil) -> GainCurve {
         let n = analysis.frameCount
+        let music: [Bool]? = (musicMask?.count == n && musicMask!.contains(true)) ? musicMask : nil
         guard n > 0 else {
             return GainCurve(gainDB: [], frameLength: analysis.frameLength, inputLoudness: -70,
                              predictedOutputLoudness: -70, activeFraction: 0)
@@ -67,8 +78,17 @@ nonisolated enum GainCurveBuilder {
         var level = [Double](repeating: 0, count: n)
         for i in 0..<n { level[i] = 10 * log10(analysis.power[i] + 1e-14) }
 
-        // Coarse local level (3 s box) for the relative gate.
-        let coarsePower = boxMean(analysis.power, width: Int(3 * fps))
+        // Coarse local level (3 s box) for the relative gate. Music is left out of it, or loud music
+        // would push the gate above quiet speech next to it and that speech would stop counting.
+        let coarsePower: [Double]
+        if let music {
+            let keep = music.map { $0 ? 0.0 : 1.0 }
+            let num = boxMean(zip(analysis.power, keep).map { $0 * $1 }, width: Int(3 * fps))
+            let den = boxMean(keep, width: Int(3 * fps))
+            coarsePower = (0..<n).map { den[$0] > 1e-3 ? num[$0] / den[$0] : analysis.power[$0] }
+        } else {
+            coarsePower = boxMean(analysis.power, width: Int(3 * fps))
+        }
         // Adaptive absolute gate: never above -50 dBFS, lower for very quiet recordings.
         let loudRef = percentile(level, 0.95)
         let absGate = min(p.absoluteGate, loudRef - 30)
@@ -76,6 +96,7 @@ nonisolated enum GainCurveBuilder {
         var active = [Bool](repeating: false, count: n)
         var activeCount = 0
         for i in 0..<n {
+            if let music, music[i] { continue }
             let coarse = 10 * log10(coarsePower[i] + 1e-14)
             if level[i] > absGate && level[i] > coarse + p.relativeGate {
                 active[i] = true; activeCount += 1
@@ -115,6 +136,32 @@ nonisolated enum GainCurveBuilder {
         var gain = [Double](repeating: 0, count: n)
         for i in 0..<n {
             gain[i] = min(p.maxBoost, max(-p.maxCut, -16 - tracked[i]))
+        }
+        // Music: each music-only passage gets one constant gain, so its fades and swells keep their
+        // shape instead of being ridden. That gain is the one that would bring the passage's loud
+        // part (90th percentile) to the speech target, but never more than speech typically gets
+        // (the median over the active frames): music is not boosted past speech, and music mixed
+        // quieter than speech stays quieter. The speech gain is eased into it with a Gaussian-softened
+        // mask, so no entrance or exit is stepped. Between passages the target glides (`fillGaps`).
+        if let music {
+            let speechGains = (0..<n).filter { active[$0] }.map { gain[$0] }
+            if !speechGains.isEmpty {
+                let anchor = percentile(speechGains, 0.5)
+                var target = [Double](repeating: .nan, count: n)
+                var start = 0
+                while start < n {
+                    if !music[start] { start += 1; continue }
+                    var end = start
+                    while end < n && music[end] { end += 1 }
+                    let reference = percentile(Array(level[start..<end]), 0.9)
+                    let g = min(anchor, max(-p.maxCut, min(p.maxBoost, -16 - reference)))
+                    for k in start..<end { target[k] = g }
+                    start = end
+                }
+                fillGaps(&target)
+                let w = gaussianFilter(music.map { $0 ? 1.0 : 0.0 }, sigma: p.musicBlendSigma * fps)
+                for i in 0..<n { gain[i] = gain[i] * (1 - w[i]) + target[i] * w[i] }
+            }
         }
         gain = gaussianFilter(gain, sigma: p.gainSmoothingSigma * fps)
 

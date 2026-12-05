@@ -125,6 +125,25 @@ struct SettingsView: View {
                 }
             }
 
+            Section("Music Protection") {
+                Toggle("Protect music", isOn: $settings.musicProtection)
+                if settings.musicProtection {
+                    SettingSlider(title: "Sensitivity", value: $settings.musicProtectionSensitivity, range: 0 ... 100, step: 1,
+                                  format: { String(format: "%.0f", $0) })
+                    Toggle("Output music only", isOn: $settings.musicProtectionMusicOnly)
+                    if settings.musicProtectionMusicOnly
+                        && !(settings.mouthDeclick && settings.mouthDeclickClicksOnly)
+                        && !(settings.breathControl && settings.breathControlBreathsOnly) {
+                        Text("Only the passages detected as music are saved, without leveling, so you can hear what is being protected.")
+                            .font(.caption)
+                            .foregroundStyle(.orange)
+                    }
+                    Text("Finds passages that are music and nothing else, such as intros, outros and stingers, and gives each one a steady level so fades in and out keep their shape. Speech over music is still leveled. Higher sensitivity protects quieter or less clear music but may protect some speech. Analysis takes a little longer with it on.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
             Section("Save Location") {
                 Picker("Save leveled files", selection: $settings.saveMode) {
                     ForEach(SaveMode.allCases) { mode in

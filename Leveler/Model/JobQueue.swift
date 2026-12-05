@@ -69,6 +69,7 @@ final class JobQueue {
             let voiceIsolation: Double? = settings.voiceIsolation ? settings.voiceIsolationAmount : nil
             let mouthDeclick = settings.mouthDeclickParameters
             let breathControl = settings.breathControlParameters
+            let musicProtection = settings.musicProtectionParameters
             var sidecar: URL?
             if settings.exportWAVWithVideo && LevelingEngine.isVideo(job.sourceURL) {
                 sidecar = Self.uniqueURL(in: destination.deletingLastPathComponent(),
@@ -84,6 +85,7 @@ final class JobQueue {
                                                  voiceIsolation: voiceIsolation,
                                                  mouthDeclick: mouthDeclick,
                                                  breathControl: breathControl,
+                                                 musicProtection: musicProtection,
                                                  progress: { p in
                                                      Task { @MainActor in
                                                          job.phase = p.phase

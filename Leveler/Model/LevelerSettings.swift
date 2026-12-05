@@ -71,6 +71,9 @@ final class LevelerSettings {
         static let breathControlTarget = "breathControlTarget"
         static let breathControlSensitivity = "breathControlSensitivity"
         static let breathControlBreathsOnly = "breathControlBreathsOnly"
+        static let musicProtection = "musicProtection"
+        static let musicProtectionSensitivity = "musicProtectionSensitivity"
+        static let musicProtectionMusicOnly = "musicProtectionMusicOnly"
     }
 
     var targetLoudness: Double {
@@ -143,6 +146,18 @@ final class LevelerSettings {
     var breathControlBreathsOnly: Bool {
         didSet { defaults.set(breathControlBreathsOnly, forKey: Key.breathControlBreathsOnly) }
     }
+    /// Keep the leveler from riding passages that are music and nothing else.
+    var musicProtection: Bool {
+        didSet { defaults.set(musicProtection, forKey: Key.musicProtection) }
+    }
+    /// Music detection sensitivity, 0–100.
+    var musicProtectionSensitivity: Double {
+        didSet { defaults.set(musicProtectionSensitivity, forKey: Key.musicProtectionSensitivity) }
+    }
+    /// Audition: write only the passages detected as music.
+    var musicProtectionMusicOnly: Bool {
+        didSet { defaults.set(musicProtectionMusicOnly, forKey: Key.musicProtectionMusicOnly) }
+    }
     /// Security-scoped bookmark of the user's chosen output folder.
     private(set) var fixedFolderBookmark: Data? {
         didSet { defaults.set(fixedFolderBookmark, forKey: Key.fixedFolder) }
@@ -172,6 +187,9 @@ final class LevelerSettings {
         breathControlTarget = defaults.object(forKey: Key.breathControlTarget) as? Double ?? -65
         breathControlSensitivity = defaults.object(forKey: Key.breathControlSensitivity) as? Double ?? 60
         breathControlBreathsOnly = defaults.object(forKey: Key.breathControlBreathsOnly) as? Bool ?? false
+        musicProtection = defaults.object(forKey: Key.musicProtection) as? Bool ?? false
+        musicProtectionSensitivity = defaults.object(forKey: Key.musicProtectionSensitivity) as? Double ?? 50
+        musicProtectionMusicOnly = defaults.object(forKey: Key.musicProtectionMusicOnly) as? Bool ?? false
         fixedFolderBookmark = defaults.data(forKey: Key.fixedFolder)
         folderGrants = defaults.dictionary(forKey: Key.folderGrants) as? [String: Data] ?? [:]
     }
@@ -194,6 +212,12 @@ final class LevelerSettings {
         guard breathControl else { return nil }
         return BreathControlParameters(mode: breathControlMode, gain: breathControlGain, targetLevel: breathControlTarget,
                                        sensitivity: breathControlSensitivity, outputBreathsOnly: breathControlBreathsOnly)
+    }
+
+    /// Music protection settings for the engine, or nil when it is off.
+    var musicProtectionParameters: MusicProtectionParameters? {
+        guard musicProtection else { return nil }
+        return MusicProtectionParameters(sensitivity: musicProtectionSensitivity, outputMusicOnly: musicProtectionMusicOnly)
     }
 
     // MARK: Folder bookmarks

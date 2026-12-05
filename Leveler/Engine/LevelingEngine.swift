@@ -28,7 +28,10 @@ nonisolated struct LevelingReport: Sendable {
     var clicksRemoved: Int = 0
     /// Breaths turned down (0 when breath control was off).
     var breathsReduced: Int = 0
-    /// True when the output is an audition of the removed clicks or the breaths only.
+    /// Share of the recording (0...1) protected as music-only (0 when music protection was off or
+    /// the classifier was unavailable).
+    var musicFraction: Double = 0
+    /// True when the output is an audition of the removed clicks, the breaths or the music only.
     var isAudition: Bool = false
 }
 
@@ -126,6 +129,7 @@ nonisolated enum LevelingEngine {
                         voiceIsolation: Double? = nil,
                         mouthDeclick: MouthDeclickParameters? = nil,
                         breathControl: BreathControlParameters? = nil,
+                        musicProtection: MusicProtectionParameters? = nil,
                         progress: @escaping @Sendable (LevelingProgress) -> Void,
                         isCancelled: @escaping @Sendable () -> Bool = { false }) async throws -> LevelingReport {
         let asset = AVURLAsset(url: source)
@@ -140,9 +144,11 @@ nonisolated enum LevelingEngine {
         // isolation, mouth de-click), so the leveler analyses what it will level. Voice isolation
         // is slow, so its output is cached for the render pass; the de-clicker alone is cheap and
         // deterministic and is simply run again. Breath control only measures here; its gain is
-        // decided after the leveler's.
+        // decided after the leveler's. Music protection classifies the audio as read from the source
+        // (before any effect changes it) and, like breath control, only measures here.
         var analyzer = FrameAnalyzer(sampleRate: format.sampleRate, channels: format.channels)
         var breathAnalyzer = breathControl != nil ? BreathAnalyzer(sampleRate: format.sampleRate, channels: format.channels) : nil
+        let musicDetector = musicProtection != nil ? MusicDetector(sampleRate: format.sampleRate, channels: format.channels) : nil
         var seen: Int64 = 0
         var lastReport = 0.0
         var isolator: VoiceIsolator?
@@ -166,6 +172,8 @@ nonisolated enum LevelingEngine {
             try await reader.read { planar, count, pts in
                 if isCancelled() { throw LevelerError.cancelled }
                 if audioStart == nil { audioStart = pts }
+                // Before the chain: it changes `planar` in place and shifts it by its latency.
+                musicDetector?.append(planar: planar, count: count)
                 var n = count
                 if !chain.isEmpty { n = try chain.process(planar: &planar, count: count) }
                 if n > 0 {
@@ -193,6 +201,15 @@ nonisolated enum LevelingEngine {
         let analysis = analyzer.finish()
         let clicksRemoved = declicker?.detectedClickCount ?? 0
 
+        // Music-only passages, one flag per analysis frame. Nil (feature off, or classifier
+        // unavailable or failed) means the leveler runs exactly as it does without the feature.
+        var musicMask: [Bool]?
+        if let musicProtection, let musicDetector {
+            musicMask = musicDetector.finish(frameCount: analysis.frameCount,
+                                             framesPerSecond: Double(Loudness.framesPerSecond),
+                                             parameters: musicProtection)
+        }
+
         // Breath control is the last gain stage. Breaths are found on the audio as recorded, where
         // they stand out from speech; the leveler analyses the audio as if they were already gone,
         // so it neither tracks nor lifts them; and the reduction is then worked out against the
@@ -203,21 +220,28 @@ nonisolated enum LevelingEngine {
             let features = breathAnalyzer.finish(totalFrames: analysis.totalFrames)
             let detection = BreathGainBuilder.detect(features: features, parameters: breathControl)
             levelerCurve = GainCurveBuilder.build(from: analysis.applyingGain(dB: detection.mask.map { $0 * -40 }),
-                                                  parameters: parameters, limiterCeilingDB: truePeakCeiling)
+                                                  parameters: parameters, limiterCeilingDB: truePeakCeiling,
+                                                  musicMask: musicMask)
             breath = BreathGainBuilder.gain(for: detection, features: features, levelerGainDB: levelerCurve.gainDB,
                                             parameters: breathControl)
         } else {
-            levelerCurve = GainCurveBuilder.build(from: analysis, parameters: parameters, limiterCeilingDB: truePeakCeiling)
+            levelerCurve = GainCurveBuilder.build(from: analysis, parameters: parameters, limiterCeilingDB: truePeakCeiling,
+                                                  musicMask: musicMask)
         }
 
         // The gain actually rendered: leveler + breath reduction, or an audition mask.
         let clicksOnly = mouthDeclick?.outputClicksOnly == true && declicker != nil
         let breathsOnly = !clicksOnly && breathControl?.outputBreathsOnly == true
+        let musicOnly = !clicksOnly && !breathsOnly && musicProtection?.outputMusicOnly == true && musicMask != nil
         var gainDB = levelerCurve.gainDB
         if clicksOnly {
             gainDB = [Double](repeating: 0, count: gainDB.count)
         } else if breathsOnly, let breath {
             gainDB = breath.mask.map { $0 > 0 ? 20 * log10($0) : -120 }
+        } else if musicOnly, let musicMask {
+            // The protected passages as recorded, with 50 ms edges, and silence elsewhere.
+            let soft = GainCurveBuilder.gaussianFilter(musicMask.map { $0 ? 1.0 : 0.0 }, sigma: 5)
+            gainDB = soft.map { $0 > 0.001 ? 20 * log10($0) : -120 }
         } else if let breath {
             for i in gainDB.indices where i < breath.gainDB.count { gainDB[i] += breath.gainDB[i] }
         }
@@ -334,12 +358,13 @@ nonisolated enum LevelingEngine {
         return LevelingReport(outputURL: destination, audioSidecarURL: sidecar?.url, duration: duration,
                               inputLoudness: curve.inputLoudness, outputLoudness: outputLoudness,
                               limiterGainReduction: limiter.maxGainReduction,
-                              minGain: clicksOnly || breathsOnly ? 0 : levelerCurve.minGain,
-                              maxGain: clicksOnly || breathsOnly ? 0 : levelerCurve.maxGain,
+                              minGain: clicksOnly || breathsOnly || musicOnly ? 0 : levelerCurve.minGain,
+                              maxGain: clicksOnly || breathsOnly || musicOnly ? 0 : levelerCurve.maxGain,
                               activeFraction: curve.activeFraction,
                               clicksRemoved: clicksRemoved,
                               breathsReduced: breath?.regions.count ?? 0,
-                              isAudition: clicksOnly || breathsOnly)
+                              musicFraction: musicMask.map { mask in Double(mask.filter { $0 }.count) / Double(max(1, mask.count)) } ?? 0,
+                              isAudition: clicksOnly || breathsOnly || musicOnly)
     }
 }
 

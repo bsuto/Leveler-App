@@ -12,8 +12,9 @@ replaced.
 - Multiple audio tracks are mixed to one before leveling.
 - Settings (⌘,): target loudness and true-peak ceiling (default −16 LUFS /
   −1 dBTP, with presets), optional clean-up steps around the leveler
-  (Voice Isolation, Mouth De-click, Breath Control; see below), and where
-  files are saved: next to the original, ask every time, or a fixed folder.
+  (Voice Isolation, Mouth De-click, Breath Control; see below), optional
+  Music Protection (see below), and where files are saved: next to the
+  original, ask every time, or a fixed folder.
 
 Pure AVFoundation + Accelerate, no ffmpeg. Distributed outside the App Store
 (Developer ID, notarized, not sandboxed) with Sparkle for updates.
@@ -119,6 +120,45 @@ Breath Control is the last gain stage, after the leveler:
   On four 10-minute excerpts of two-host podcast recordings, at sensitivity
   70, this leaves roughly a third as many breaths above −40 dBFS in the
   leveled output as leaving breath control off.
+
+## Music protection
+
+Off by default. The leveler's speech gate is an energy gate (above −50 dBFS and
+within 15 dB of the local 3 s level), so loud music counts as speech and is
+leveled like it: a music bed that fades out is ridden back up as it fades, and
+the fade is flattened. Music protection (`MusicDetector`, plus a mask argument
+to `GainCurveBuilder.build`) keeps that from happening to passages that are
+music and nothing else:
+
+- **Detection.** Apple's built-in sound classifier (`SoundAnalysis`,
+  `.version1`) is run on the audio as it is read from the source, before Voice
+  Isolation or de-click change it, so there is no extra decode. Only its
+  "music" and "speech" confidences are used. A window is *music-only* when music
+  is confident and speech is not, so speech over a music bed is not protected
+  and is leveled as usual. Gaps under 0.6 s inside music are bridged and music
+  runs under 2 s are dropped, because a false positive on speech costs more
+  than a miss. Sensitivity 0–100 (50 default) moves both confidence thresholds.
+- **Leveling.** Music-only frames are left out of the level tracking and out
+  of the local level the relative gate uses, so quiet speech next to loud music
+  still counts as speech. Each music passage then gets one constant gain, so its
+  fades and swells keep their shape: the gain that would bring its loud part
+  (90th percentile) to the speech target, but never more than speech typically
+  gets (the median over speech frames). Music is therefore not boosted past
+  speech, and music mixed quieter than speech stays quieter. The speech gain is
+  eased into that constant with a Gaussian (σ 1 s) around each passage, so
+  entrances and exits are not stepped. The curve is still calibrated to the
+  loudness target afterwards, including the music.
+- **Fails safe.** If the classifier can't be created, doesn't have those two
+  labels, or reports an error, the leveler runs exactly as it does with the
+  option off.
+- **Audition.** "Output music only" writes just the passages that were
+  detected, without leveling, so you can hear what is being protected. It is
+  overridden by the de-click and breath audition modes when those are on.
+- **Limits.** Music is *held* at a constant level, not left at its original
+  level relative to the speech around it, so a recording whose music is far
+  louder than its speech will have the music turned down to the speech target.
+  A wrongly protected stretch of speech is pulled toward the median gain until
+  the passage ends; the audition mode is for checking that.
 
 ## Project notes
 
